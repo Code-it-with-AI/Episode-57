@@ -212,12 +212,63 @@ The first fix was also free: dropping the server from 12 threads to 6 took it fr
 - **Port conflicts.** Port 8080 was already taken by a llama-server I had running, so the asm-llm server went on 8081.
 - **opencode config loading.** A project `opencode.json` in a folder that wasn't a git repo was listed by `opencode models` but ignored by `opencode run`. Setting `OPENCODE_CONFIG` to the file fixed that.
 
+## A second PC: Ryzen 9 7945HX laptop
+
+I had Claude Code repeat the experiment on a second machine by following this README.
+
+| Component | Detail |
+|---|---|
+| CPU | AMD Ryzen 9 7945HX, 16 cores / 32 threads on two CCDs (AVX2, FMA, AVX-512) |
+| RAM | 32 GB DDR5 (2 × 16 GB, rated 5600, running at 5200), dual channel |
+| GPU | NVIDIA RTX 4060 plus AMD Radeon 610M built-in graphics (neither used) |
+| OS | Windows 11 Pro, WSL2 (Ubuntu 24.04), Docker Desktop, Balanced power plan |
+
+The steps above worked as written. A few things were different:
+
+- The newer llm.asm kernel is about 50 KB, up from 32 KB.
+- The fork's server image built in about 53 seconds.
+- `sudo` in WSL needs a password, so the packages were installed with `wsl -u root`. The WSL user was already in the `kvm` group, so QEMU didn't need root.
+- The ISO booted to the `asm-llm>` prompt in QEMU under both BIOS (SeaBIOS) and UEFI (OVMF).
+
+The same prompt again produced the same 25 prompt tokens and 53 generated tokens, so the numbers compare directly with the ones above. VM and Linux numbers are the median of 3 runs, server numbers the median of 10.
+
+| Setup | Threads / cores | Reading the prompt | Generating text |
+|---|---|---|---|
+| Bare-metal kernel in QEMU/KVM | 4 | 391 tokens/s | **75.5 tokens/s** |
+| Bare-metal kernel in QEMU/KVM | 8 | 641 tokens/s | **75.6 tokens/s** |
+| Bare-metal kernel in QEMU/KVM | 16 | 596 tokens/s | 70.7 tokens/s |
+| Bare-metal kernel in QEMU/KVM | 24 | 759 tokens/s | 74.3 tokens/s |
+| Bare-metal kernel in QEMU/KVM | 31 | 750 tokens/s | 62.1 tokens/s |
+| Linux engine in WSL2 | 4 | 263 tokens/s | **61.2 tokens/s** |
+| Linux engine in WSL2 | 6 | 268 tokens/s | 58.9 tokens/s |
+| Linux engine in WSL2 | 8 | 238 tokens/s | 54.7 tokens/s |
+| Linux engine in WSL2 | 12 | 179 tokens/s | 44.1 tokens/s |
+| Linux engine in WSL2 | 16 | 145 tokens/s | 34.5 tokens/s |
+| Linux engine in WSL2 | 31 | 85 tokens/s | 19.4 tokens/s |
+| **Docker server, over HTTP** | **4** | — | **~62 tokens/s** (includes reading the prompt) |
+| Docker server, over HTTP | 6 | — | ~50 tokens/s |
+| Docker server, over HTTP | 8 | — | ~46 tokens/s |
+| Docker server, over HTTP | 12 | — | ~38 tokens/s |
+| Docker server, over HTTP | 16 | — | ~31 tokens/s |
+
+What's different from the desktop:
+
+- **Everything is about 40–70% faster**, thanks to DDR5. Bare metal went from 44 to 76 tokens/s, the Linux engine from 42 to 61, and the Docker server from 44 to 62.
+- **Here, bare metal does help.** The bootable kernel is about 20% faster than the Linux engine, and it holds 70–76 tokens/s all the way up to 24 cores. The Linux engine slows down steadily past 4 threads, to 19 tokens/s at 31. The kernel's 2 MB memory pages and its simpler thread handling are likely reasons, but I didn't confirm either one.
+- **4 threads is the sweet spot**, not 6, for both the Linux engine and the Docker server.
+- **It's still bandwidth bound.** Dual-channel DDR5-5200 tops out at about 83 GB/s, so the ceiling is about 135 tokens/s. At 76 tokens/s we're getting about 47 GB/s, or 56% of the peak. That's the same share as on the desktop.
+- **Laptop numbers are noisy.** One server pass at 12 threads hit ~70 tokens/s, and the next pass gave ~38. Plugged in, on the Balanced power plan, boost and scheduling across the two CCDs vary from run to run.
+
+The server behaved the same as on the desktop. It was reachable from the home network on port 8081, `asm_chat.py` worked against it, and a request with `tools` got HTTP 400 `unsupported_parameter`. opencode wasn't installed on the laptop, so I didn't retest it.
+
+I haven't booted the USB stick on the laptop yet. It has built-in Radeon graphics, so the NVIDIA framebuffer problem above may not apply. Secure Boot still has to be off, and laptop firmware often hides some of the other settings.
+
 ## Where that leaves us
 
 - **As a demo, llm.asm is amazing.** A 32 KB kernel boots in a fifth of a second and runs a real transformer model, with output that matches the PyTorch reference token for token.
 - **As something to actually use, it's limited.** The model is 0.6B parameters, it can't call tools, it only gets 4096 tokens of context, and the bootable version has no networking.
 - **For serving it over the network,** the jpr5 fork's Docker image is the practical option. On this PC it's as fast as bare metal once the thread count is tuned.
-- **Bare metal doesn't help much on a desktop**, because memory bandwidth is the limit, not the OS. Faster RAM (or more memory channels) is where the speed comes from.
+- **Bare metal doesn't help much on a desktop**, because memory bandwidth is the limit, not the OS. Faster RAM (or more memory channels) is where the speed comes from. The DDR5 laptop proves the point: 76 tokens/s, and there bare metal beat the Linux engine by about 20%.
 - **Next step:** turn on XMP, boot the USB stick on the real PC, and see how close it gets to the ~69 tokens/s ceiling.
 
 _This post was authored with the assistance of AI._
