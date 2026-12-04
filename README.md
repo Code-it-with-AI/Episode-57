@@ -263,6 +263,59 @@ The server behaved the same as on the desktop. It was reachable from the home ne
 
 I haven't booted the USB stick on the laptop yet. It has built-in Radeon graphics, so the NVIDIA framebuffer problem above may not apply. Secure Boot still has to be off, and laptop firmware often hides some of the other settings.
 
+## A third PC: Snapdragon X2 Elite (ARM64)
+
+Next I had Claude Code follow this README on an ARM laptop. Everything in llm.asm is x86-64, so the question was how much of it would run at all.
+
+| Component | Detail |
+|---|---|
+| CPU | Qualcomm Snapdragon X2 Elite, 12 cores (ARM64: dotprod, i8mm, SVE2, SME) |
+| RAM | 32 GB LPDDR5X-9523 |
+| OS | Windows 11 Pro on ARM, WSL2 (Ubuntu 26.04, aarch64), Docker Desktop (linux/arm64), Balanced power plan, plugged in |
+
+Short version: **all of it runs, but the x86 parts only under emulation.** WSL2 on ARM has no `/dev/kvm`, and even with it, KVM can't run x86 code on an ARM CPU. So the bare-metal kernel and the Linux engine run under QEMU's software emulation (TCG). They're correct but 50 times slower or worse. The fast path is the [jpr5/llm.asm](https://github.com/jpr5/llm.asm) fork (now called TIE), which has its own ARM64 engine in pure A64 assembly.
+
+What changed from the steps above:
+
+- **Building the x86 code on ARM works.** The Makefile picks the native `ld` on an aarch64 host, so point it at the cross binutils: `make LD=x86_64-linux-gnu-ld OS_LD=x86_64-linux-gnu-ld OBJCOPY=x86_64-linux-gnu-objcopy os inference` (needs `binutils-x86-64-linux-gnu`).
+- **`grub-pc-bin` and `grub-efi-amd64-bin` don't exist for arm64 Ubuntu.** GRUB's platform modules don't depend on the host CPU, so I downloaded the amd64 `.deb` files from archive.ubuntu.com, unpacked them with `dpkg -x` and copied `i386-pc` and `x86_64-efi` into `/usr/lib/grub`. After that, `make os-iso` built the 627 MB ISO.
+- **`make os-run` hard-codes `-enable-kvm -cpu host`.** Run QEMU yourself with `-accel tcg,thread=multi -cpu max` instead. QEMU 10.2's emulator supports AVX2, FMA and F16C, so the kernel runs unchanged.
+- **The x86 Linux engine under `qemu-x86_64` only gets one thread.** It starts its worker threads with a raw `clone()` that leaves out `CLONE_SYSVSEM`, and qemu-user apparently refuses thread clones without it. The engine just carries on single-threaded. The full-system emulator doesn't have this problem: the kernel brought all 12 cores online.
+- **The ARM64 engine builds with no extra tools:** `make inference-a64` in the fork, using the native GNU `as` and `ld`.
+- **The Docker image builds natively.** I used the same `docker build` command as above, with `--platform linux/arm64` (about 50 seconds). Docker inside WSL could reach Docker Desktop here, so I didn't need `docker.exe`.
+- **The fork's ARM64 bare-metal image** (a UEFI app with its own network drivers, TCP/IP and HTTP server) booted under `qemu-system-aarch64`, but only with `-cpu neoverse-n1`. With the Makefile's `-cpu max`, this QEMU 10.2 and edk2 2025.11 pair never got past the firmware banner, even without a model.
+
+The ISO booted to the `asm-llm>` prompt and answered a question under both BIOS (SeaBIOS) and UEFI (OVMF), all emulated.
+
+Same prompt and greedy decoding as before. Native numbers are the median of 3 runs, server numbers the median of 10:
+
+| Setup | Threads / cores | Reading the prompt | Generating text |
+|---|---|---|---|
+| x86 bare-metal kernel, QEMU **emulated** (TCG) | 12 | 3.3 tokens/s | 2.75 tokens/s |
+| x86 Linux engine, `qemu-x86_64` **emulated** | 1 (see above) | 0.56 tokens/s | 0.66 tokens/s |
+| ARM64 bare-metal image (fork), QEMU **emulated** (TCG) | 12 | ~5 tokens/s | ~2.6 tokens/s |
+| ARM64 engine in WSL2, exact mode | 1 | 63 tokens/s | 44.6 tokens/s |
+| ARM64 engine in WSL2, exact mode | 4 | 219 tokens/s | 100 tokens/s |
+| ARM64 engine in WSL2, exact mode | 8 | 314 tokens/s | 124 tokens/s |
+| ARM64 engine in WSL2, exact mode | 11 | 330 tokens/s | **128 tokens/s** |
+| ARM64 engine in WSL2, exact mode | 12 | 322 tokens/s | 119 tokens/s |
+| ARM64 engine in WSL2, fast mode | 8 | 659 tokens/s | 131 tokens/s |
+| ARM64 engine in WSL2, fast mode | 10 | 717 tokens/s | **133 tokens/s** |
+| Docker server (fork, arm64), over HTTP | 4 | — | 103 tokens/s (includes reading the prompt) |
+| Docker server (fork, arm64), over HTTP | 6 | — | 109 tokens/s |
+| **Docker server (fork, arm64), over HTTP** | **8** | — | **131 tokens/s** (0.48 s per answer) |
+| Docker server (fork, arm64), over HTTP | 12 | — | 114 tokens/s |
+| Docker server, exact mode (`TIE_EXACT=1`) | 11 | — | 110 tokens/s |
+
+What stood out:
+
+- **Every engine produced the same answer.** The emulated x86 kernel, the emulated x86 Linux engine, the ARM64 engine in exact mode, the ARM64 bare-metal image and the exact-mode server all gave the same 25 prompt tokens, 53 generated tokens and text, word for word. The ARM64 image's default fast mode reads the prompt about twice as fast, but its answer differs slightly (63 tokens). The fork documents this.
+- **This is the fastest of the three PCs by a wide margin:** 128–133 tokens/s, against 76 on the DDR5 laptop and 44 on the desktop. That's still the memory bandwidth lesson. LPDDR5X-9523 on what I believe is a 128-bit bus is about 152 GB/s. 128 tokens/s means reading about 82 GB/s, around 54% of that peak, the same share as on the other two PCs.
+- **8 threads is the sweet spot for the server.** Unlike the x86 machines, the native engine keeps improving up to 8–11 threads before it levels off.
+- **The bare-metal question can't be answered on this PC.** The x86 kernel only runs emulated. The ARM64 bare-metal image would need a hardware-accelerated VM. It has a Hyper-V driver (for Azure), so a local Hyper-V VM should work, but Hyper-V isn't enabled on this laptop. Under emulation, both bare-metal versions run at about 2.6 tokens/s.
+- **The server behaved as before, with one improvement.** It answered on the LAN address on port 8081, returned HTTP 401 without the key and HTTP 400 `unsupported_parameter` for `tools`, and `asm_chat.py` (Windows ARM64 Python) worked against it. The fork now decodes up to 4 requests together (`SLOTS`), so it no longer handles only one at a time. opencode sends two at once, and both were answered side by side.
+- **opencode 2.1.3** loaded the config above, but the `asm-chat` agent's `"model"` setting was ignored. It fell back to my global default model. Passing it explicitly worked: `opencode run --agent asm-chat -m asmllm/qwen3-0.6b "..."`. The default coding agent still fails with "tools are not supported", as before.
+
 ## Where that leaves us
 
 - **As a demo, llm.asm is amazing.** A 32 KB kernel boots in a fifth of a second and runs a real transformer model, with output that matches the PyTorch reference token for token.
