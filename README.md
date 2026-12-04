@@ -1,4 +1,4 @@
-# Episode-56: An LLM with no operating system
+# Episode-57: An LLM with no operating system
 
 Rocky tries out llm.asm, an LLM written in pure x86-64 assembly that can boot straight from a USB stick
 
