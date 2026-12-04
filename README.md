@@ -2,7 +2,7 @@
 
 Rocky tries out llm.asm, an LLM written in pure x86-64 assembly that can boot straight from a USB stick
 
-📺 YouTube video: TBD
+📺 YouTube video: https://youtu.be/1eRTiq0tnT0
 
 🏠 Code it with AI Home Page: https://codeitwithai.com
 
